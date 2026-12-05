@@ -157,7 +157,8 @@ function buildHots(){
     el.setAttribute('aria-label', s.label);
     el.innerHTML = '<i></i><em></em>'; el.querySelector('em').textContent = s.label;
     el.querySelector('i').style.transform = 'rotate(0deg)';
-    el.addEventListener('click', ev => { ev.stopPropagation(); go(s).catch(() => { document.getElementById('fade').classList.remove('on');
+    el.addEventListener('click', ev => { ev.stopPropagation(); go(s).catch(() => { const F = document.getElementById('fade'); F.classList.remove('on'); F.style.opacity = 0; F.style.transition = '';
+      zoomed = false; cam.fov = stationFov(cur); cam.updateProjectionMatrix();
       Object.values(vids).forEach(v => v.classList.remove('on')); finish(); say('下一張環景沒載到，請再點一次箭頭'); }); });
     stage.appendChild(el); hots.push({el, v:dirOf(h, p), h});
   });
@@ -242,13 +243,22 @@ function arriveFace(id){ if (ST[id].arrive !== undefined) return ST[id].arrive;
 // 只有環景：轉頭對準箭頭 → 淡出 → 換下一張 → 淡入
 async function hop(s){
   if (busy) return; busy = true; hideTip(); placeHots();
-  const h = segHeading(s), y0 = yaw, p0 = pitch, y1 = wrap(h, yaw);
+  // 慢慢推近換站（代替走路影片，12/6 設計師定）：轉頭對準 → 往前推近、淡成霧白 → 下一站從近處慢慢拉開
+  const h = segHeading(s), y0 = yaw, p0 = pitch, y1 = wrap(h, yaw), f0 = cam.fov;
   const ready = getTex(s.to), F = document.getElementById('fade');
-  await tween(550, e => { yaw = y0+(y1-y0)*e; pitch = p0*(1-e); });
-  F.classList.add('on'); await new Promise(r => setTimeout(r, 470));
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, T = ms => calm ? 1 : ms;
+  F.style.transition = 'none';
+  await tween(T(800), e => { yaw = y0+(y1-y0)*e; pitch = p0+(-3-p0)*e; });             // 1. 慢慢轉頭
+  const fNear = f0*0.55;
+  await tween(T(1300), e => { cam.fov = f0+(fNear-f0)*e; cam.updateProjectionMatrix();   // 2. 往前推近
+    F.style.opacity = Math.max(0, (e-0.5)/0.5); });                                       //    後半段淡成霧白
+  F.style.opacity = 1;
   await ready; await show(s.to, arriveFace(s.to)); pitch = -5;
-  zoomed = false; cam.fov = stationFov(s.to); cam.updateProjectionMatrix(); // 每到一站回到這站的預設視角
-  F.classList.remove('on'); await new Promise(r => setTimeout(r, 470));
+  const fEnd = stationFov(s.to), fStart = fEnd*0.6; zoomed = false;
+  cam.fov = fStart; cam.updateProjectionMatrix();
+  await tween(T(1300), e => { cam.fov = fStart+(fEnd-fStart)*e; cam.updateProjectionMatrix(); // 3. 下一站從近處拉開
+    F.style.opacity = 1-Math.min(1, e/0.55); });                                          //    同時淡入
+  F.style.opacity = 0; F.style.transition = '';
   finish();
 }
 async function go(s){
