@@ -88,7 +88,7 @@ const WALK = false;
 const ST = {
   entry:   {name:"玄關",  pos:[8.95,8.85], img:"pano_entry.jpg",   face:-100},
   dining:  {name:"餐廳", pos:[7.3,7.6],   img:"pano_dining.jpg",  face:-140},
-  living:  {name:"客廳", pos:[3.7,7.75],  img:"pano_living.jpg",  face:100, arrive:100},
+  living:  {name:"客廳", pos:[3.7,7.75],  img:"pano_living.jpg",  face:100, arrive:100, wide:1.15},
   study:   {name:"書房",   pos:[2.6,5.0],   img:"pano_study.jpg",   face:-15, arrive:-15, wide:1.35},
   bedroom: {name:"主臥",   pos:[4.25,2.3],  img:"pano_bedroom.jpg", face:-85, arrive:-85, wide:1.25}
   // wide＝小房間一進去視角放寬幾倍（不然只看得到一角）
@@ -100,12 +100,14 @@ const SEG = [
   {from:"dining",  to:"living",  file:"walk_B",     label:"往客廳"},
   {from:"dining",  to:"entry",   file:"walk_A_rev", label:"回玄關", back:true},
   {from:"living",  to:"dining",  file:"walk_B_rev", label:"回餐廳", back:true},
-  {from:"living",  to:"study",   via:[4.8,6.5],   off:9,  label:"往書房"},
-  {from:"living",  to:"bedroom", via:[4.8,6.5],   off:-9, label:"往主臥"},
-  {from:"study",   to:"bedroom", via:[4.31,4.54], off:9,  label:"往主臥"},
-  {from:"study",   to:"living",  via:[4.31,4.54], off:-9, label:"回客廳", back:true},
-  {from:"bedroom", to:"study",   via:[4.8,3.21],  off:-9, label:"往書房"},
-  {from:"bedroom", to:"living",  via:[4.8,3.21],  off:9,  label:"回客廳", back:true}
+  {from:"living",  to:"study",   via:[4.8,6.5],   door:[4.31,4.54], off:9,  label:"往書房"},
+  {from:"living",  to:"bedroom", via:[4.8,6.5],   door:[4.8,3.21],  off:-9, label:"往主臥"},
+  {from:"study",   to:"bedroom", via:[4.31,4.54], door:[4.8,3.21],  off:9,  label:"往主臥"},
+  {from:"study",   to:"living",  via:[4.31,4.54], door:[4.8,6.5],   off:-9, label:"回客廳", back:true, look:-88},
+  {from:"bedroom", to:"study",   via:[4.8,3.21],  door:[4.31,4.54], off:-9, label:"往書房"},
+  {from:"bedroom", to:"living",  via:[4.8,3.21],  door:[4.8,6.5],   off:9,  label:"回客廳", back:true, look:-88}
+  // door＝最後穿過的門口：換站時從這裡往站點的方向，就是剛走進去時面向的方向
+  // look＝這段到站後要慢慢轉去看的方向（沒寫就用站點的 arrive；轉超過 100° 就不轉，免得暈）
 ];
 const HFOV = 80;
 let BASE_FOV = 60, zoomed = false;
@@ -127,6 +129,9 @@ const cam = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.1, 100);
 const geo = new THREE.SphereGeometry(50, 64, 40); geo.scale(-1, 1, 1);
 const mat = new THREE.MeshBasicMaterial({color:0xffffff});
 scene.add(new THREE.Mesh(geo, mat));
+// 第二層球：換站時把下一站的環景疊在上面慢慢變清楚（交叉淡化）
+const mat2 = new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0, depthTest:false, depthWrite:false});
+const mesh2 = new THREE.Mesh(geo, mat2); mesh2.renderOrder = 1; mesh2.visible = false; scene.add(mesh2);
 const tex = {};
 let cur = "entry", yaw = ST.entry.face, pitch = -5, busy = false;
 const meta = {};
@@ -137,6 +142,7 @@ function dirOf(h, p){ // 羅盤角 → three.js 方向（環景正中央＝北�
 }
 function headingTo(a, b){ const dx=b[0]-a[0], dy=b[1]-a[1]; return Math.atan2(dx, dy)*180/Math.PI; }
 function segHeading(s){ return headingTo(ST[s.from].pos, s.via || ST[s.to].pos) + (s.off || 0); } // 這段路的箭頭方向
+function legHeading(s){ return headingTo(s.door || s.via || ST[s.from].pos, ST[s.to].pos); }         // 最後一段（進門後）往哪走
 function videoVfov(){ const asp = stage.clientWidth/stage.clientHeight, t = Math.tan(HFOV/2*Math.PI/180);
   return 2*Math.atan(t/Math.max(asp, 16/9))*180/Math.PI; }
 // 預設視角：橫的螢幕左右約 90°（像一般照片，邊緣不拉長），直的手機上下最多 80°
@@ -157,7 +163,7 @@ function buildHots(){
     el.setAttribute('aria-label', s.label);
     el.innerHTML = '<i></i><em></em>'; el.querySelector('em').textContent = s.label;
     el.querySelector('i').style.transform = 'rotate(0deg)';
-    el.addEventListener('click', ev => { ev.stopPropagation(); go(s).catch(() => { const F = document.getElementById('fade'); F.classList.remove('on'); F.style.opacity = 0; F.style.transition = '';
+    el.addEventListener('click', ev => { ev.stopPropagation(); go(s).catch(() => { const F = document.getElementById('fade'); F.classList.remove('on'); F.style.opacity = 0; F.style.transition = ''; mesh2.visible = false; mat2.opacity = 0; mat2.map = null;
       zoomed = false; cam.fov = stationFov(cur); cam.updateProjectionMatrix();
       Object.values(vids).forEach(v => v.classList.remove('on')); finish(); say('下一張環景沒載到，請再點一次箭頭'); }); });
     stage.appendChild(el); hots.push({el, v:dirOf(h, p), h});
@@ -243,22 +249,23 @@ function arriveFace(id){ if (ST[id].arrive !== undefined) return ST[id].arrive;
 // 只有環景：轉頭對準箭頭 → 淡出 → 換下一張 → 淡入
 async function hop(s){
   if (busy) return; busy = true; hideTip(); placeHots();
-  // 慢慢推近換站（代替走路影片，12/6 設計師定）：轉頭對準 → 往前推近、淡成霧白 → 下一站從近處慢慢拉開
-  const h = segHeading(s), y0 = yaw, p0 = pitch, y1 = wrap(h, yaw), f0 = cam.fov;
-  const ready = getTex(s.to), F = document.getElementById('fade');
+  // 慢慢推近換站（代替走路影片，12/6 設計師定；不要變白：「就只是順順且慢慢地換到下一個場景」）
+  // 轉頭對準箭頭 → 往前推近，同時把下一站的環景慢慢疊上來 → 慢慢拉開；從門口進房間時順勢轉向房內
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, T = ms => calm ? 1 : ms;
-  F.style.transition = 'none';
-  await tween(T(800), e => { yaw = y0+(y1-y0)*e; pitch = p0+(-3-p0)*e; });             // 1. 慢慢轉頭
-  const fNear = f0*0.55;
-  await tween(T(1300), e => { cam.fov = f0+(fNear-f0)*e; cam.updateProjectionMatrix();   // 2. 往前推近
-    F.style.opacity = Math.max(0, (e-0.5)/0.5); });                                       //    後半段淡成霧白
-  F.style.opacity = 1;
-  await ready; await show(s.to, arriveFace(s.to)); pitch = -5;
-  const fEnd = stationFov(s.to), fStart = fEnd*0.6; zoomed = false;
-  cam.fov = fStart; cam.updateProjectionMatrix();
-  await tween(T(1300), e => { cam.fov = fStart+(fEnd-fStart)*e; cam.updateProjectionMatrix(); // 3. 下一站從近處拉開
-    F.style.opacity = 1-Math.min(1, e/0.55); });                                          //    同時淡入
-  F.style.opacity = 0; F.style.transition = '';
+  const h = segHeading(s), y0 = yaw, p0 = pitch, y1 = wrap(h, yaw), f0 = cam.fov;
+  const ready = getTex(s.to);
+  await tween(T(800), e => { yaw = y0+(y1-y0)*e; pitch = p0+(-3-p0)*e; });              // 1. 慢慢轉頭
+  const t = await ready;
+  mat2.map = t; mat2.opacity = 0; mat2.needsUpdate = true; mesh2.visible = true;
+  const yLeg = wrap(legHeading(s), y1), fNear = f0*0.7;
+  await tween(T(1800), e => { cam.fov = f0+(fNear-f0)*e; cam.updateProjectionMatrix();    // 2. 往前推近
+    const k = Math.max(0, Math.min(1, (e-0.2)/0.65)); mat2.opacity = k;                   //    下一站慢慢疊上來
+    yaw = y1+(yLeg-y1)*k; });                                                            //    進門後順勢轉向房內
+  await show(s.to); mesh2.visible = false; mat2.opacity = 0; mat2.map = null;            // 換成下一站（方向不變）
+  const y2 = yaw, yA = wrap(s.look !== undefined ? s.look : arriveFace(s.to), y2), turn = Math.abs(yA-y2) <= 100, fEnd = stationFov(s.to);
+  zoomed = false;
+  await tween(T(1200), e => { cam.fov = fNear+(fEnd-fNear)*e; cam.updateProjectionMatrix(); // 3. 慢慢拉開
+    if (turn) yaw = y2+(yA-y2)*e; pitch = -3-2*e; });                                     //    小幅轉到這站最好看的方向
   finish();
 }
 async function go(s){
